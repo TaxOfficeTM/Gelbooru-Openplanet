@@ -1,18 +1,17 @@
 bool browserShown = false;
-bool maintenance = false;
 bool loading = false;
 string inputTags = "";
-Json::Value jsonResult = Json::Parse("{}");
-array<Post> openPosts;
+array<Post@> openPosts;
 int spaceAvailable;
 int newTab=-1;
 int currentPage = 1;
-const vec4 TAG_SPECIES = vec4(0.9, 0.2, 0.2, 1);
-const vec4 TAG_ARTIST = vec4(0.7, 0.4, 0.0, 1);
+bool selectBrowseTab = false;
+const vec4 TAG_ARTIST = vec4(0.7, 0.1, 0.1, 1);
 const vec4 TAG_COPYRIGHT = vec4(0.9, 0.0, 0.7, 1);
 const vec4 TAG_CHARACTER = vec4(0.1, 0.9, 0.1, 1);
 const vec4 TAG_GENERAL = vec4(0.3, 0.3, 1, 1);
-const vec4 TAG_META = vec4(0.1, 0.1, 0.1, 1);
+const vec4 TAG_META = vec4(0.8, 0.5, 0.0, 1);
+const vec4 TAG_SEARCH = vec4(0.35, 0.35, 0.35, 1);
 const vec2 BUTTON_PADDING = vec2(12, 12);
 UI::Font@ bigFont;
 UI::Font@ sideFont;
@@ -20,7 +19,7 @@ UI::Font@ sideFont;
 void Main(){
     if(Setting_FirstTimeUse){
         Setting_FirstTimeUse=false;
-        UI::ShowNotification(Icons::Paw + " e621 browser", "Please head to the settings to enable the plugin!", UI::HSV(0.33, 0.33, 0.33), 10000);
+        UI::ShowNotification(Icons::Camera + " Gelbooru browser", "Please head to the settings to enable the plugin!", UI::HSV(0.33, 0.33, 0.33), 10000);
     }
     if (!Setting_isOverEighteen) return;
     @bigFont = UI::LoadFont("DroidSans-Bold.ttf", 32);
@@ -28,9 +27,80 @@ void Main(){
     print("Hello world!");
 }
 
+void StartSearch(){
+    if (loading) return;
+    loading = true; // set right away so a second click in the same frame doesn't start another search
+    startnew(SearchAsync, Tags(inputTags.Split(" "), currentPage));
+}
+
+// Replaces the search with this tag and runs it
+void SearchForTag(const string &in tag){
+    inputTags = tag;
+    currentPage = 1;
+    selectBrowseTab = true;
+    StartSearch();
+}
+
+// Adds the tag to the search box without searching
+// The tags currently in the search box, rebuilt only when the search text changes
+dictionary searchTagSet;
+string searchTagSetSource = "";
+
+bool IsTagInSearch(const string &in tag){
+    if (inputTags != searchTagSetSource){
+        searchTagSetSource = inputTags;
+        searchTagSet.DeleteAll();
+        auto current = inputTags.Split(" ");
+        for (uint i = 0; i < current.Length; i++){
+            if (current[i] != "") searchTagSet.Set(current[i], true);
+        }
+    }
+    return searchTagSet.Exists(tag);
+}
+
+// Removes every occurrence of the tag from the search box without searching
+void RemoveTagFromSearch(const string &in tag){
+    auto current = inputTags.Split(" ");
+    array<string> kept;
+    for (uint i = 0; i < current.Length; i++){
+        if (current[i] != "" && current[i] != tag) kept.InsertLast(current[i]);
+    }
+    inputTags = JoinStrings(kept, " ");
+}
+
+array<string> SearchTerms(){
+    array<string> terms;
+    auto raw = inputTags.Split(" ");
+    for (uint i = 0; i < raw.Length; i++){
+        if (raw[i] != "") terms.InsertLast(raw[i]);
+    }
+    return terms;
+}
+
+// tag <-> -tag for the term at this position in the search box
+void ToggleSearchTermNegation(uint index){
+    auto terms = SearchTerms();
+    if (index >= terms.Length) return;
+    terms[index] = terms[index].StartsWith("-") ? terms[index].SubStr(1) : "-" + terms[index];
+    inputTags = JoinStrings(terms, " ");
+}
+
+void RemoveSearchTerm(uint index){
+    auto terms = SearchTerms();
+    if (index >= terms.Length) return;
+    terms.RemoveAt(index);
+    inputTags = JoinStrings(terms, " ");
+}
+
+void AddTagToSearch(const string &in tag){
+    if (IsTagInSearch(tag)) return;
+    string trimmed = inputTags.Trim();
+    inputTags = trimmed == "" ? tag : trimmed + " " + tag;
+}
+
 void RenderMenu(){
     if (!Setting_isOverEighteen) return;
-    if(UI::MenuItem(Icons::Paw+" e621 browser window", "", browserShown)){
+    if(UI::MenuItem(Icons::Camera+" Gelbooru browser window", "", browserShown)){
         browserShown = !browserShown;
     }
 }
@@ -39,103 +109,96 @@ void Render(){
     if (!Setting_isOverEighteen) return;
     if (!browserShown) return;
 
-    UI::SetNextWindowSize(Window_Size.x, Window_Size.y);
+    UI::SetNextWindowSize(int(Window_Size.x), int(Window_Size.y));
     UI::SetNextWindowPos(50, 50);
-    if (UI::Begin(Icons::Paw + " e621 browser", browserShown, UI::WindowFlags::NoCollapse | UI::WindowFlags::HorizontalScrollbar)){
+    if (UI::Begin(Icons::Camera + " Gelbooru browser", browserShown, UI::WindowFlags::NoCollapse | UI::WindowFlags::HorizontalScrollbar)){
         Window_Size = UI::GetWindowSize();
-        if(maintenance){
-            UI::Text("e" + (is926?"926":"621") + " is in maintenance - please try again later!");
-            if (ColoredButton("Retry", vec4(1, 0.05, 0.05, 1), Draw::MeasureString("Retry")+BUTTON_PADDING)){
-                maintenance=false;
-                jsonResult = Json::Parse('{}');
-            }
-            UI::End();
-            return;
-        }
         UI::BeginTabBar("Tabs");
-        if(UI::BeginTabItem(Icons::Paw + "Browse")){
+        if(UI::BeginTabItem(Icons::Search + " Browse", selectBrowseTab ? UI::TabItemFlags::SetSelected : 0)){
+            selectBrowseTab = false;
             inputTags = UI::InputText("Enter some tags", inputTags, 0);
+            bool editingSearch = UI::IsItemActive();
             UI::SameLine();
             bool clicked = false;
             if(UI::Button("Search") || UI::IsKeyPressed(UI::Key::Enter)){
                 clicked = true;
                 currentPage=1;
             }
-            if(jsonResult == null){
-                    maintenance = true;
-                    UI::EndTabItem();
-                    UI::EndTabBar();
-                    UI::End();
-            } //else, idfk.
-            
-            
-            
+            // The current search terms as tag buttons. A term counts as finished (and gets its
+            // colour fetched) once a space follows it, or when the search box isn't being typed in.
+            auto searchTerms = SearchTerms();
+            if (searchTerms.Length > 0){
+                array<bool> complete;
+                bool lastStillTyped = editingSearch && !inputTags.EndsWith(" ");
+                for (uint t = 0; t < searchTerms.Length; t++){
+                    complete.InsertLast(!(lastStillTyped && t == searchTerms.Length - 1));
+                }
+                spaceAvailable = int(UI::GetWindowSize().x);
+                renderSearchTerms(searchTerms, complete);
+                UI::NewLine();
+            }
+
             if (loading){
                 UI::Text("Loading...");
-            } else if (jsonResult != null && jsonResult.GetType() != Json::Type::Null && jsonResult.Length != 0){
+            } else if (lastError != ""){
+                UI::Text("\\$f00" + lastError);
+                if (UI::Button("Retry")) clicked = true;
+            } else if (!hasSearched){
+                UI::Text("Nothing there!");
+            } else if (searchResults.Length == 0){
+                UI::Text("No results!");
+            } else {
                 if(UI::BeginTable("images", Window_ImagesPerRow)){
-                    for (int i = 0; i<Query_searchLimit; i++){
+                    for (uint i = 0; i < searchResults.Length; i++){
+                        auto post = searchResults[i];
+                        if (!post.isDisplayable()) continue;
                         UI::TableNextColumn();
-                        try{
-                            if(jsonResult['posts'].Length==0){
-                                UI::Text("No results!");
-                            }
-                            if(jsonResult['posts'].Length == i) break;
-                            if (!jsonResult['posts'][i].HasKey('file') || !jsonResult['posts'][i].HasKey('preview')) break;
-                            string ext = jsonResult['posts'][i]['file']['ext'];
-                            if(ext != "png" && ext != "jpg") continue;
-                            string imgLink = jsonResult['posts'][i][Setting_LowResImages ? 'sample' : 'file']['url'];
-                            auto img = Images::CachedFromURL(imgLink);
-                            if (img.m_texture !is null){
-                                vec2 thumbSize = img.m_texture.GetSize();
-                                UI::Image(img.m_texture, vec2(
-                                    UI::GetWindowSize().x/Window_ImagesPerRow - Window_ImageGap,
-                                    thumbSize.y * ((UI::GetWindowSize().x/Window_ImagesPerRow - 30)/thumbSize.x)
-                                ));
-                                if (UI::IsItemClicked()){
-                                    bool add=true;
-                                    for(uint p = 0; p<openPosts.Length; p++){
-                                        uint64 id = jsonResult['posts'][i]['id'];
-                                        if (openPosts[p].getId()==id){
-                                            add=false;
-                                             newTab=p;
-                                        }
+                        auto img = Images::CachedFromURL(post.getDisplayUrl(Setting_LowResImages));
+                        if (img.m_texture !is null){
+                            vec2 thumbSize = img.m_texture.GetSize();
+                            UI::Image(img.m_texture, vec2(
+                                UI::GetWindowSize().x/Window_ImagesPerRow - Window_ImageGap,
+                                thumbSize.y * ((UI::GetWindowSize().x/Window_ImagesPerRow - 30)/thumbSize.x)
+                            ));
+                            if (UI::IsItemClicked()){
+                                bool add=true;
+                                for(uint p = 0; p<openPosts.Length; p++){
+                                    if (openPosts[p].getId()==post.getId()){
+                                        add=false;
+                                        newTab=p;
                                     }
-                                    if(add){
-                                        openPosts.InsertLast(Post(jsonResult['posts'][i]));
-                                        newTab=openPosts.Length-1;
-                                    }
-                                } 
-                            } else {
-                                UI::Text("Image is loading...");
+                                }
+                                if(add){
+                                    post.requestTagTypes();
+                                    openPosts.InsertLast(post);
+                                    newTab=openPosts.Length-1;
+                                }
                             }
-                        } catch {
-                            UI::Text("This image has blacklisted tags!");
+                            if (!post.isStatic()) UI::Text(Icons::Play + " " + post.mediaLabel());
+                        } else {
+                            UI::Text(img.m_error != "" ? "\\$f00Image failed to load (" + img.m_error + ")" : "Image is loading...");
                         }
                     }
                     UI::EndTable();
-                    UI::BeginDisabled(currentPage == 1);
-                    if(UI::Button("Previous")){
-                        currentPage--;
-                        clicked=true;
-                    }
-                    UI::EndDisabled();
-                    UI::SameLine();
-                    UI::BeginDisabled(jsonResult['posts'].Length<Query_searchLimit);
-                    if(UI::Button("Next")){
-                        clicked=true;
-                        currentPage++;
-                    }
-                    UI::EndDisabled();
-                    
                 }
-            } else {
-                UI::Text("Nothing there!");
+                UI::BeginDisabled(currentPage == 1);
+                if(UI::Button("Previous")){
+                    currentPage--;
+                    clicked=true;
+                }
+                UI::EndDisabled();
+                UI::SameLine();
+                UI::BeginDisabled(currentPage * Query_searchLimit >= totalCount);
+                if(UI::Button("Next")){
+                    clicked=true;
+                    currentPage++;
+                }
+                UI::EndDisabled();
+                UI::SameLine();
+                UI::Text("Page " + currentPage + " (" + totalCount + " posts)");
             }
             if (clicked){
-                array<string> searchTags = inputTags.Split(" ");
-                auto tagsBox = Tags(searchTags, currentPage);
-                startnew(getFromE, tagsBox); 
+                StartSearch();
             }
             UI::EndTabItem();
         }
@@ -143,14 +206,14 @@ void Render(){
             bool open = true;
             string name = "#" + openPosts[i].getId();
             if (name=="#") continue;
-            if(UI::BeginTabItem(name, open, newTab==i?UI::TabItemFlags::SetSelected:0)){
+            if(UI::BeginTabItem(name, open, newTab==int(i)?UI::TabItemFlags::SetSelected:0)){
                 if(newTab>-1)newTab=-1;
                 if (!openPosts[i].isZoomed){
                     if(UI::BeginTable("postpage", 2, UI::TableFlags::SizingStretchProp)){
                         UI::TableSetupColumn("", UI::TableColumnFlags::WidthFixed);
                         UI::TableSetupColumn("", UI::TableColumnFlags::WidthFixed);
                         UI::TableNextColumn();
-                        auto img = Images::CachedFromURL(Setting_LowResImages ? openPosts[i].getSampleUrl() : openPosts[i].getUrl());
+                        auto img = Images::CachedFromURL(openPosts[i].getDisplayUrl(Setting_LowResImages));
                         if (img.m_texture !is null){
                             vec2 thumbSize = img.m_texture.GetSize();
                             float ratio = Math::Min((UI::GetWindowSize().x / 1.5)/thumbSize.x, (UI::GetWindowSize().y - 100) /thumbSize.y);
@@ -159,41 +222,29 @@ void Render(){
                                 thumbSize.y * ratio
                             ));
                         } else {
-                            UI::Text("Image is loading...");
+                            UI::Text(img.m_error != "" ? "\\$f00Image failed to load (" + img.m_error + ")" : "Image is loading...");
                         }
-                        if(UI::IsItemClicked()){
+                        if(openPosts[i].isStatic() && UI::IsItemClicked()){
                             openPosts[i].isZoomed = true;
+                        }
+                        if (!openPosts[i].isStatic()){
+                            UI::Text("\\$888" + Icons::Play + " " + openPosts[i].mediaLabel() + " - thumbnail only, open it in your browser to play it");
                         }
                         UI::TableNextColumn();
                         UI::PushFont(bigFont);
                         UI::Text(name);
                         UI::PopFont();
                         UI::PushFont(sideFont);
-                        string artists;
-                        for (uint a = 0; a<openPosts[i].artistTags().Length; a++){
-                            artists += openPosts[i].artistTags()[a];
-                            if (openPosts[i].artistTags().Length-1 ==a){
-                                UI::Text("Artist" + (openPosts[i].artistTags().Length > 1? "s : " : " : ") + artists);
-                            } else {
-                                artists += ", ";
-                            }
+                        auto artists = openPosts[i].artist;
+                        if (artists.Length > 0){
+                            UI::Text("Artist" + (artists.Length > 1 ? "s : " : " : ") + JoinStrings(artists, ", "));
                         }
-                        vec3 score = openPosts[i].getScore();
-                        if (score.x>0){
-                            UI::Text("Score : \\$0f0" + score.x);
-                        } else if (score.x < 0){
-                            UI::Text("Score : \\$f00" + score.x);
-                        } else {
-                            UI::Text("Score : \\$bb0" + score.x);
-                        }
-                        if (UI::IsItemHovered()){
-                            UI::BeginTooltip();
-                            UI::Text("\\$0f0" + score.y + "\\$f00" + score.z);
-                            UI::EndTooltip();
-                        }
+                        int score = openPosts[i].score;
+                        UI::Text("Score : " + (score > 0 ? "\\$0f0" : (score < 0 ? "\\$f00" : "\\$bb0")) + score);
                         UI::Text("Rating : " + openPosts[i].getRating(true));
 
-                        UI::Text("Size : " + openPosts[i].getWidth() + "x" + openPosts[i].getHeight() + " (" +  openPosts[i].getSize(1000) + " KB)");
+                        UI::Text("Size : " + openPosts[i].width + "x" + openPosts[i].height);
+                        if (!openPosts[i].tagTypesLoaded) UI::Text("\\$888Loading tag categories...");
 
                         UI::PopFont();
 
@@ -201,22 +252,21 @@ void Render(){
                             OpenBrowserURL(openPosts[i].getPostUrl());
                         }
                         UI::SameLine();
-                        if(UI::Button("Copy Image Link")){
-                            IO::SetClipboard(openPosts[i].getUrl());
+                        if(UI::Button(openPosts[i].isStatic() ? "Copy Image Link" : "Copy File Link")){
+                            IO::SetClipboard(openPosts[i].getOriginalUrl());
                         }
 
                         
     
                         UI::EndTable();
                     }
-                    spaceAvailable = UI::GetWindowSize().x;
+                    spaceAvailable = int(UI::GetWindowSize().x);
                     
-                    renderTagList(openPosts[i].artistTags(), TAG_ARTIST);
-                    renderTagList(openPosts[i].copyrightTags(), TAG_COPYRIGHT);
-                    renderTagList(openPosts[i].characterTags(), TAG_CHARACTER);
-                    renderTagList(openPosts[i].speciesTags(), TAG_SPECIES);
-                    renderTagList(openPosts[i].generalTags(), TAG_GENERAL);
-                    renderTagList(openPosts[i].metaTags(), TAG_META);
+                    renderTagList(openPosts[i].artist, TAG_ARTIST);
+                    renderTagList(openPosts[i].copyright, TAG_COPYRIGHT);
+                    renderTagList(openPosts[i].character, TAG_CHARACTER);
+                    renderTagList(openPosts[i].general, TAG_GENERAL);
+                    renderTagList(openPosts[i].meta, TAG_META);
                     
                     
                     UI::EndTabItem();
@@ -233,7 +283,7 @@ void Render(){
                             openPosts[i].isZoomed = false;
                         }
                     } else {
-                        UI::Text("Image is loading...");
+                        UI::Text(img.m_error != "" ? "\\$f00Image failed to load (" + img.m_error + ")" : "Image is loading...");
                     }
                     UI::EndTabItem();
                 }
