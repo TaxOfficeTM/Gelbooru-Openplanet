@@ -18,7 +18,7 @@ namespace {
 const size_t MAX_QUEUED_FRAMES = 6;                // decoded frames waiting to be shown
 const size_t MAX_PENDING_BYTES = 64 * 1024 * 1024; // compressed packets read ahead
 const double AUDIO_TARGET_SECONDS = 2.0;           // keep this much decoded audio buffered
-const int BMP_HEADER = 14 + 40;
+const int TGA_HEADER = 18;
 
 std::string avErr(int code)
 {
@@ -27,13 +27,18 @@ std::string avErr(int code)
     return buf;
 }
 
-void put16(uint8_t*& p, uint16_t v) { std::memcpy(p, &v, 2); p += 2; }
-void put32(uint8_t*& p, uint32_t v) { std::memcpy(p, &v, 4); p += 4; }
+// Largest size with the source's aspect ratio that fits in boxW x boxH, never upscaled
+void fitSize(int srcW, int srcH, int boxW, int boxH, int& outW, int& outH)
+{
+    double scale = std::min({1.0, double(boxW) / srcW, double(boxH) / srcH});
+    outW = std::max(1, int(std::lround(srcW * scale)));
+    outH = std::max(1, int(std::lround(srcH * scale)));
+}
 
 } // namespace
 
 Player::Player(const std::string& path, int maxW, int maxH)
-    : m_path(path), m_maxW(std::max(16, maxW)), m_maxH(std::max(16, maxH))
+    : m_path(path), m_maxW(std::max(16, maxW)), m_maxH(std::max(16, maxH)), m_boxW(m_maxW), m_boxH(m_maxH)
 {
     m_thread = std::thread(&Player::threadMain, this);
 }
@@ -114,9 +119,9 @@ bool Player::openInput()
     // Output size: fit in maxW x maxH, never upscale
     int srcW = m_vctx->width, srcH = m_vctx->height;
     if (srcW <= 0 || srcH <= 0) { setError("video has no size"); return false; }
-    double scale = std::min({1.0, double(m_maxW) / srcW, double(m_maxH) / srcH});
-    m_outW = std::max(1, int(std::lround(srcW * scale)));
-    m_outH = std::max(1, int(std::lround(srcH * scale)));
+    m_srcW = srcW;
+    m_srcH = srcH;
+    fitSize(srcW, srcH, m_maxW, m_maxH, m_outW, m_outH);
 
     // Audio: optional, a failure here just means a silent video
     if (m_aIdx >= 0 && adec) {
@@ -345,8 +350,10 @@ void Player::flushHeld()
 
 void Player::queueVideo(AVFrame* f, double pts)
 {
+    int outW, outH;
+    fitSize(m_srcW, m_srcH, m_boxW, m_boxH, outW, outH);
     m_sws = sws_getCachedContext(m_sws, f->width, f->height, AVPixelFormat(f->format),
-                                 m_outW, m_outH, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+                                 outW, outH, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
     if (!m_sws) return;
 
     std::vector<uint8_t> px;
@@ -354,13 +361,13 @@ void Player::queueVideo(AVFrame* f, double pts)
         std::lock_guard<std::mutex> g(m_qLock);
         if (!m_pool.empty()) { px = std::move(m_pool.back()); m_pool.pop_back(); }
     }
-    px.resize(size_t(m_outW) * m_outH * 4);
+    px.resize(size_t(outW) * outH * 4);
     uint8_t* dst[4] = {px.data(), nullptr, nullptr, nullptr};
-    int dstStride[4] = {m_outW * 4, 0, 0, 0};
+    int dstStride[4] = {outW * 4, 0, 0, 0};
     sws_scale(m_sws, f->data, f->linesize, 0, f->height, dst, dstStride);
 
     std::lock_guard<std::mutex> g(m_qLock);
-    m_queue.push_back({pts, std::move(px)});
+    m_queue.push_back({pts, outW, outH, std::move(px)});
 }
 
 void Player::pushAudio(AVFrame* f)
@@ -506,23 +513,39 @@ int Player::update()
     return took ? 1 : 0;
 }
 
-int Player::frameBmpSize() const
+void Player::setOutputSize(int maxW, int maxH)
 {
-    if (m_current.px.empty()) return 0;
-    return BMP_HEADER + m_outW * m_outH * 4;
+    maxW = std::clamp(maxW, 16, m_maxW);
+    maxH = std::clamp(maxH, 16, m_maxH);
+    if (maxW == m_boxW && maxH == m_boxH) return;
+    m_boxW = maxW;
+    m_boxH = maxH;
+    // A paused video wouldn't decode another frame: fetch the shown one again at the new size
+    if (m_paused && m_state == ST_READY && !m_current.px.empty()) {
+        int w, h;
+        fitSize(m_srcW, m_srcH, maxW, maxH, w, h);
+        if (w != m_current.w || h != m_current.h) seek(position());
+    }
 }
 
-int Player::copyFrameBmp(uint8_t* buf, int size) const
+int Player::frameSize() const
 {
-    int need = frameBmpSize();
+    if (m_current.px.empty()) return 0;
+    return TGA_HEADER + int(m_current.px.size());
+}
+
+int Player::copyFrame(uint8_t* buf, int size) const
+{
+    int need = frameSize();
     if (need == 0) return 0;
     if (!buf || size < need) return -need;
-    uint8_t* p = buf;
-    *p++ = 'B'; *p++ = 'M';
-    put32(p, uint32_t(need)); put32(p, 0); put32(p, BMP_HEADER);
-    put32(p, 40); put32(p, uint32_t(m_outW)); put32(p, uint32_t(-m_outH)); // negative height: top-down rows
-    put16(p, 1); put16(p, 32); put32(p, 0); put32(p, uint32_t(m_outW * m_outH * 4));
-    put32(p, 2835); put32(p, 2835); put32(p, 0); put32(p, 0);
-    std::memcpy(p, m_current.px.data(), m_current.px.size());
+    // UI::LoadTexture decodes an uncompressed TGA 3-4x faster than the same frame as a BMP
+    std::memset(buf, 0, TGA_HEADER);
+    buf[2] = 2;                                   // uncompressed true-colour
+    buf[12] = uint8_t(m_current.w); buf[13] = uint8_t(m_current.w >> 8);
+    buf[14] = uint8_t(m_current.h); buf[15] = uint8_t(m_current.h >> 8);
+    buf[16] = 32;                                 // BGRA, same order as the decoded pixels
+    buf[17] = 0x28;                               // 8 alpha bits, rows from the top
+    std::memcpy(buf + TGA_HEADER, m_current.px.data(), m_current.px.size());
     return need;
 }

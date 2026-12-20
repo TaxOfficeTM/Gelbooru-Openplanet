@@ -37,8 +37,8 @@ public:
     std::string error();
     double duration() const { return m_duration; }
     double position();
-    int width() const { return m_outW; }
-    int height() const { return m_outH; }
+    int width() const { return m_current.w ? m_current.w : m_outW; }
+    int height() const { return m_current.h ? m_current.h : m_outH; }
     bool hasAudio() const { return m_hasAudio; }
 
     void play();
@@ -48,12 +48,16 @@ public:
     void setVolume(float v);
     void setLoop(bool loop) { m_loop = loop; }
 
+    // Fits the decoded frames in this box (never past the size given to the constructor).
+    // Frames already queued keep their size; a paused video re-decodes its frame at the new size.
+    void setOutputSize(int maxW, int maxH);
+
     int update();                          // 1 when a new frame became current
-    int frameBmpSize() const;
-    int copyFrameBmp(uint8_t* buf, int size) const;
+    int frameSize() const;                 // bytes copyFrame writes, 0 when there's no frame
+    int copyFrame(uint8_t* buf, int size) const; // the current frame as a 32-bit top-down TGA
 
 private:
-    struct VFrame { double pts; std::vector<uint8_t> px; };
+    struct VFrame { double pts; int w, h; std::vector<uint8_t> px; };
 
     void threadMain();
     bool openInput();
@@ -76,6 +80,7 @@ private:
     // Setup
     std::string m_path;
     int m_maxW, m_maxH;
+    std::atomic<int> m_boxW, m_boxH;       // current fit box, set by setOutputSize
     std::thread m_thread;
     std::atomic<bool> m_quit{false};
     std::mutex m_wakeLock;
@@ -86,7 +91,8 @@ private:
     std::mutex m_errLock;
     std::string m_error;
     double m_duration = 0;
-    int m_outW = 0, m_outH = 0;
+    int m_outW = 0, m_outH = 0;            // size of the first frames (fit in m_maxW x m_maxH)
+    int m_srcW = 0, m_srcH = 0;
     bool m_hasVideo = false, m_hasAudio = false;
     double m_frameDur = 0.04;
     double m_startOffset = 0;
@@ -122,7 +128,7 @@ private:
     double m_seekTarget = 0;
 
     // Render thread
-    VFrame m_current{0, {}};
+    VFrame m_current{0, 0, 0, {}};
     std::atomic<bool> m_paused{true};
     std::atomic<bool> m_loop{false};
     bool m_ended = false;

@@ -31,7 +31,7 @@ Player* get(void* h)
 
 } // namespace
 
-EXPORT const char* gbv_version() { return "gbvideo 1"; }
+EXPORT const char* gbv_version() { return "gbvideo 2"; }
 
 // Starts opening a local file (UTF-8 path). Returns a handle right away; the file is opened
 // on the player's thread, so poll gbv_state until it isn't 0 (loading).
@@ -110,13 +110,20 @@ EXPORT int gbv_update(void* h)
     try { return p->update(); } catch (...) { return 0; }
 }
 
-// Bytes the current frame needs as a BMP (0 when there's no frame yet)
-EXPORT int gbv_frame_size(void* h) { auto* p = get(h); return p ? p->frameBmpSize() : 0; }
+// Decodes the coming frames to fit in this box, e.g. the size the video is drawn at.
+// Capped at the size given to gbv_open.
+EXPORT void gbv_set_output_size(void* h, int maxWidth, int maxHeight)
+{
+    if (auto* p = get(h)) p->setOutputSize(maxWidth, maxHeight);
+}
 
-// Writes the current frame as a 32-bit top-down BMP. Returns the bytes written,
+// Bytes the current frame needs as a TGA (0 when there's no frame yet)
+EXPORT int gbv_frame_size(void* h) { auto* p = get(h); return p ? p->frameSize() : 0; }
+
+// Writes the current frame as a 32-bit top-down TGA. Returns the bytes written,
 // minus the size needed when the buffer is too small, or 0 when there's no frame.
 EXPORT int gbv_copy_frame(void* h, uint8_t* buf, int size)
 {
     auto* p = get(h);
-    return p ? p->copyFrameBmp(buf, size) : 0;
+    return p ? p->copyFrame(buf, size) : 0;
 }
