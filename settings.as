@@ -43,7 +43,7 @@ bool Setting_VideoLoop = true;
 [Setting name="Volume" category="Video" min=0 max=100]
 int Setting_VideoVolume = 50;
 
-[Setting name="Maximum video height" category="Video" min=240 max=1080 description="Videos are scaled down to this height (and 16:9 of it in width) before being shown. Higher is sharper but costs more per frame: about 2 ms at 360, 8 ms at 720 and 19 ms at 1080."]
+[Setting name="Maximum video height" category="Video" min=240 max=1080 description="Videos are decoded at the size they're shown at, but never above this height (and 16:9 of it in width). Higher is sharper when the window is big but costs more per new video frame: about 0.3 ms at 360, 2 ms at 720 and 4 ms at 1080."]
 int Setting_VideoMaxHeight = 720;
 
 [Setting name="Video cache size (MB)" category="Video" min=50 max=5000 description="Downloaded videos are kept in the plugin's storage folder so reopening one doesn't download it again. Past this size the oldest are deleted (videos open in a tab are kept)."]

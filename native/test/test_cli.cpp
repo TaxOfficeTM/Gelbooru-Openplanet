@@ -1,5 +1,5 @@
 // Drives gbvideo.dll outside the game: opens a file, plays a few seconds (with sound),
-// seeks, checks looping/ending and dumps frames as BMPs next to the input.
+// seeks, checks looping/ending and dumps frames as TGAs next to the input.
 // Usage: gbv_test <video file> [seconds to play, default 3]
 
 #include <algorithm>
@@ -30,6 +30,7 @@ __declspec(dllimport) void gbv_seek(void*, double);
 __declspec(dllimport) void gbv_set_volume(void*, float);
 __declspec(dllimport) void gbv_set_loop(void*, int);
 __declspec(dllimport) int gbv_update(void*);
+__declspec(dllimport) void gbv_set_output_size(void*, int, int);
 __declspec(dllimport) int gbv_frame_size(void*);
 __declspec(dllimport) int gbv_copy_frame(void*, uint8_t*, int);
 }
@@ -84,7 +85,7 @@ int main(int argc, char** argv)
     std::printf("  %dx%d, %.2fs, audio: %s\n", gbv_width(h), gbv_height(h), dur, gbv_has_audio(h) ? "yes" : "no");
 
     pump(h, 0.3);
-    CHECK(dump(h, path + ".first.bmp"), "first frame shows while paused");
+    CHECK(dump(h, path + ".first.tga"), "first frame shows while paused");
     CHECK(gbv_position(h) < 0.05, "paused at the start");
 
     gbv_set_volume(h, 0.5f);
@@ -107,7 +108,19 @@ int main(int argc, char** argv)
         pump(h, 0.5);
         std::printf("  seek to %.2f -> position %.2f\n", target, gbv_position(h));
         CHECK(std::abs(gbv_position(h) - target) < 0.1, "seek lands on the target");
-        CHECK(dump(h, path + ".middle.bmp"), "frame after the seek");
+        CHECK(dump(h, path + ".middle.tga"), "frame after the seek");
+
+        // Shrinking the output while paused re-decodes the shown frame at the new size
+        int fullW = gbv_width(h), fullH = gbv_height(h);
+        gbv_set_output_size(h, fullW / 2, fullH / 2);
+        pump(h, 0.5);
+        std::printf("  output %dx%d -> %dx%d, position %.2f\n", fullW, fullH, gbv_width(h), gbv_height(h), gbv_position(h));
+        CHECK(gbv_width(h) <= fullW / 2 + 1 && gbv_height(h) <= fullH / 2 + 1, "paused frame re-decoded smaller");
+        CHECK(std::abs(gbv_position(h) - target) < 0.1, "resizing keeps the position");
+        CHECK(dump(h, path + ".small.tga"), "small frame");
+        gbv_set_output_size(h, 99999, 99999); // capped back at the gbv_open size
+        pump(h, 0.5);
+        CHECK(gbv_width(h) == fullW && gbv_height(h) == fullH, "size restored (capped at the open size)");
 
         // Ending without loop
         gbv_set_loop(h, 0);

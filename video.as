@@ -1,7 +1,8 @@
 /*
  * In-game video player, backed by gbvideo.dll (native/ in this repo: FFmpeg + miniaudio).
  * The video file is downloaded into the plugin's storage folder, the DLL decodes it on its
- * own thread, and every new frame comes back as a BMP that becomes a UI::Texture.
+ * own thread at the size the video is drawn at, and every new frame comes back as a TGA
+ * (UI::LoadTexture reads those 3-4x faster than BMPs) that becomes a UI::Texture.
  * Without the DLL, Available() is false and posts keep showing their thumbnail.
  */
 namespace Video {
@@ -25,6 +26,7 @@ namespace Video {
     Import::Function@ fSeek;
     Import::Function@ fSetVolume;
     Import::Function@ fSetLoop;
+    Import::Function@ fSetOutputSize;
     Import::Function@ fUpdate;
     Import::Function@ fFrameSize;
     Import::Function@ fCopyFrame;
@@ -71,6 +73,7 @@ namespace Video {
         @fSeek = Fn("gbv_seek");
         @fSetVolume = Fn("gbv_set_volume");
         @fSetLoop = Fn("gbv_set_loop");
+        @fSetOutputSize = Fn("gbv_set_output_size");
         @fUpdate = Fn("gbv_update");
         @fFrameSize = Fn("gbv_frame_size");
         @fCopyFrame = Fn("gbv_copy_frame");
@@ -202,6 +205,9 @@ class VideoPlayer {
     bool scrubbing = false;
     bool resumeAfterScrub = false;
     float scrubPos = 0;
+    int sentW = 0, sentH = 0;  // the box frames are decoded to fit, as last sent to the DLL
+    int wantW = 0, wantH = 0;  // a different box we're waiting on to settle
+    uint64 wantSince = 0;
 
     VideoPlayer(const string &in url, const string &in cacheName){
         this.url = url;
@@ -303,6 +309,35 @@ class VideoPlayer {
         }
     }
 
+    /**
+     * Has the DLL decode frames at the size they're drawn at (up to the max height setting),
+     * so a small tab doesn't pay for 720p frames. Changes under 10% are ignored and a new size
+     * must hold for a moment, so dragging the window doesn't resize the decoder every frame.
+     */
+    void UpdateOutputSize(vec2 size){
+        if (handle == 0) return;
+        int maxH = Setting_VideoMaxHeight;
+        int w = Math::Clamp(int(Math::Ceil(size.x)), 16, maxH * 16 / 9);
+        int h = Math::Clamp(int(Math::Ceil(size.y)), 16, maxH);
+        if (sentW > 0 && Math::Abs(w - sentW) * 10 <= sentW && Math::Abs(h - sentH) * 10 <= sentH){
+            wantW = 0;
+            return;
+        }
+        if (sentW > 0){ // the first size goes out right away, later ones once they've settled
+            if (w != wantW || h != wantH){
+                wantW = w;
+                wantH = h;
+                wantSince = Time::Now;
+                return;
+            }
+            if (Time::Now < wantSince + 250) return;
+        }
+        Video::fSetOutputSize.Call(handle, w, h);
+        sentW = w;
+        sentH = h;
+        wantW = 0;
+    }
+
     // Fetches the frame that's due, if it changed
     void Tick(){
         lastDrawn = Video::frameCounter;
@@ -324,6 +359,7 @@ class VideoPlayer {
      * Draws the video (or the thumbnail until the first frame) at this size, then the controls.
      */
     void Render(vec2 size, UI::Texture@ thumbnail){
+        UpdateOutputSize(size);
         Tick();
         UI::Texture@ shown = texture !is null ? texture : thumbnail;
         if (shown !is null){
