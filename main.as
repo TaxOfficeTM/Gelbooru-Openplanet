@@ -24,7 +24,15 @@ void Main(){
     if (!Setting_isOverEighteen) return;
     @bigFont = UI::LoadFont("DroidSans-Bold.ttf", 32);
     @sideFont = UI::LoadFont("DroidSans.ttf", 22);
-    print("Hello world!");
+    // With delete-on-exit, also empty it here in case the last session didn't get to (crash)
+    if (Setting_VideoDeleteOnExit) Video::ClearCache(); else Video::TrimCache();
+}
+
+void OnDestroyed(){
+    // The DLL's decoder threads must stop before the plugin (and the DLL) is unloaded
+    for (uint i = 0; i < openPosts.Length; i++) openPosts[i].closePlayer();
+    Video::ShutdownAll();
+    if (Setting_VideoDeleteOnExit) Video::ClearCache(); // the players are closed, so every file can go
 }
 
 void StartSearch(){
@@ -106,6 +114,11 @@ void RenderMenu(){
 }
 
 void Render(){
+    // Videos pause while their tab (or the whole window) isn't shown
+    Video::frameCounter++;
+    for (uint i = 0; i < openPosts.Length; i++){
+        if (openPosts[i].player !is null) openPosts[i].player.CheckHidden();
+    }
     if (!Setting_isOverEighteen) return;
     if (!browserShown) return;
 
@@ -214,21 +227,31 @@ void Render(){
                         UI::TableSetupColumn("", UI::TableColumnFlags::WidthFixed);
                         UI::TableNextColumn();
                         auto img = Images::CachedFromURL(openPosts[i].getDisplayUrl(Setting_LowResImages));
-                        if (img.m_texture !is null){
-                            vec2 thumbSize = img.m_texture.GetSize();
-                            float ratio = Math::Min((UI::GetWindowSize().x / 1.5)/thumbSize.x, (UI::GetWindowSize().y - 100) /thumbSize.y);
-                            UI::Image(img.m_texture, vec2(
-                                thumbSize.x * ratio,
-                                thumbSize.y * ratio
-                            ));
+                        auto player = openPosts[i].getPlayer();
+                        if (player !is null){
+                            // Sized from the post's dimensions so the layout doesn't jump when frames arrive
+                            vec2 videoSize = vec2(Math::Max(1, openPosts[i].width), Math::Max(1, openPosts[i].height));
+                            if (img.m_texture !is null && (openPosts[i].width <= 0 || openPosts[i].height <= 0)) videoSize = img.m_texture.GetSize();
+                            float ratio = Math::Min((UI::GetWindowSize().x / 1.5)/videoSize.x, (UI::GetWindowSize().y - 140) /videoSize.y);
+                            player.Render(videoSize * ratio, img.m_texture);
                         } else {
-                            UI::Text(img.m_error != "" ? "\\$f00Image failed to load (" + img.m_error + ")" : "Image is loading...");
-                        }
-                        if(openPosts[i].isStatic() && UI::IsItemClicked()){
-                            openPosts[i].isZoomed = true;
-                        }
-                        if (!openPosts[i].isStatic()){
-                            UI::Text("\\$888" + Icons::Play + " " + openPosts[i].mediaLabel() + " - thumbnail only, open it in your browser to play it");
+                            if (img.m_texture !is null){
+                                vec2 thumbSize = img.m_texture.GetSize();
+                                float ratio = Math::Min((UI::GetWindowSize().x / 1.5)/thumbSize.x, (UI::GetWindowSize().y - 100) /thumbSize.y);
+                                UI::Image(img.m_texture, vec2(
+                                    thumbSize.x * ratio,
+                                    thumbSize.y * ratio
+                                ));
+                            } else {
+                                UI::Text(img.m_error != "" ? "\\$f00Image failed to load (" + img.m_error + ")" : "Image is loading...");
+                            }
+                            if(openPosts[i].isStatic() && UI::IsItemClicked()){
+                                openPosts[i].isZoomed = true;
+                            }
+                            if (!openPosts[i].isStatic()){
+                                UI::Text("\\$888" + Icons::Play + " " + openPosts[i].mediaLabel() + " - thumbnail only, open it in your browser to play it");
+                                if (openPosts[i].isPlayable() && Video::loadError != "") Tooltip("In-game playback is off: " + Video::loadError);
+                            }
                         }
                         UI::TableNextColumn();
                         UI::PushFont(bigFont);
@@ -289,6 +312,7 @@ void Render(){
                 }
             }
             if (!open){
+                openPosts[i].closePlayer();
                 openPosts.RemoveAt(i--);
             }
         }

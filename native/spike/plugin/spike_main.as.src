@@ -1,0 +1,183 @@
+// Spike: native DLL -> MemoryBuffer -> UI::LoadTexture, every frame.
+// Open "Gelbooru video spike" from the Openplanet menu, pick a mode and run the benchmark.
+// Results are shown in the window and written to the Openplanet log.
+
+const string DLL_NAME = "gbvideo_spike.dll";
+
+Import::Library@ lib;
+Import::Function@ fnVersion;
+Import::Function@ fnAdd;
+Import::Function@ fnBmp;
+Import::Function@ fnTga;
+Import::Function@ fnPtr;
+Import::Function@ fnPtrSize;
+string loadStatus = "not loaded";
+
+bool windowShown = true;
+UI::Texture@ tex;
+MemoryBuffer buf;
+string lastError = "";
+
+array<string> modeNames = {"MemoryBuffer -> BMP", "MemoryBuffer -> TGA", "DLL pointer -> Dev::Read -> BMP"};
+int mode = 0;
+array<int2> sizes = {int2(640, 360), int2(1280, 720), int2(1920, 1080)};
+int sizeIndex = 1;
+
+bool running = false;
+uint frame = 0;
+const uint BENCH_FRAMES = 300;
+uint benchCount = 0;
+int64 sumWrite = 0, sumLoad = 0, sumFrame = 0, maxFrame = 0;
+int64 lastRenderStamp = 0;
+float idleFrameMs = 0; // rolling average while the benchmark isn't running
+string results = "";
+
+void Main()
+{
+    array<string> candidates = {
+        Meta::ExecutingPlugin().SourcePath + "/" + DLL_NAME,
+        Meta::ExecutingPlugin().SourcePath + DLL_NAME,
+        DLL_NAME
+    };
+    for (uint i = 0; i < candidates.Length && lib is null; i++) {
+        @lib = Import::GetLibrary(candidates[i]);
+        if (lib !is null) loadStatus = "loaded from " + candidates[i];
+    }
+    if (lib is null) {
+        loadStatus = "\\$f00could not load " + DLL_NAME + " (tried: " + Text::Join(candidates, " | ") + ")";
+        error(loadStatus);
+        return;
+    }
+    @fnVersion = lib.GetFunction("spike_version");
+    @fnAdd = lib.GetFunction("spike_add");
+    @fnBmp = lib.GetFunction("spike_write_bmp");
+    @fnTga = lib.GetFunction("spike_write_tga");
+    @fnPtr = lib.GetFunction("spike_frame_ptr");
+    @fnPtrSize = lib.GetFunction("spike_frame_size");
+    if (fnVersion is null || fnBmp is null) { loadStatus = "\\$f00DLL loaded but exports missing"; return; }
+    loadStatus += " | version: " + fnVersion.CallString() + " | 2+3=" + fnAdd.CallInt32(2, 3);
+    print(loadStatus);
+}
+
+// Produces one frame and turns it into a texture. Returns false and sets lastError on failure.
+bool MakeFrame(int w, int h)
+{
+    int64 t0 = Time::MicroStamp;
+    int written = 0;
+    if (mode == 2) {
+        uint64 ptr = fnPtr.CallPointer(w, h, frame);
+        int size = fnPtrSize.CallInt32();
+        string raw = Dev::Read(ptr, size);
+        buf.Resize(0);
+        buf.Seek(0);
+        if (int(raw.Length) == size) {
+            buf.Write(raw);
+        } else {
+            buf.WriteFromHex(raw); // in case Dev::Read hands back a hex pattern
+        }
+        written = int(buf.GetSize());
+    } else {
+        int need = 54 + w * h * 4;
+        if (int(buf.GetSize()) != need) buf.Resize(need);
+        written = (mode == 0 ? fnBmp : fnTga).CallInt32(buf, need, w, h, frame);
+        if (written <= 0) { lastError = "DLL returned " + written; return false; }
+    }
+    int64 t1 = Time::MicroStamp;
+    buf.Seek(0);
+    uint8 b0 = buf.ReadUInt8(), b1 = buf.ReadUInt8();
+    buf.Seek(0);
+    if (mode != 1 && (b0 != 0x42 || b1 != 0x4D)) {
+        lastError = "buffer doesn't start with 'BM' (got " + b0 + " " + b1 + "): the DLL didn't write into this MemoryBuffer";
+        return false;
+    }
+    auto newTex = UI::LoadTexture(buf);
+    int64 t2 = Time::MicroStamp;
+    if (newTex is null || newTex.GetSize().x == 0) {
+        lastError = "UI::LoadTexture couldn't decode the " + (mode == 1 ? "TGA" : "BMP") + " (" + written + " bytes)";
+        return false;
+    }
+    @tex = newTex;
+    lastError = "";
+    if (running) { sumWrite += t1 - t0; sumLoad += t2 - t1; }
+    frame++;
+    return true;
+}
+
+void FinishBench()
+{
+    running = false;
+    int2 s = sizes[sizeIndex];
+    results = modeNames[mode] + " @ " + s.x + "x" + s.y + " over " + benchCount + " frames:\n"
+        + "  produce frame: " + Text::Format("%.2f", sumWrite / 1000.0 / benchCount) + " ms avg\n"
+        + "  UI::LoadTexture: " + Text::Format("%.2f", sumLoad / 1000.0 / benchCount) + " ms avg\n"
+        + "  frame time: " + Text::Format("%.2f", sumFrame / 1000.0 / benchCount) + " ms avg, "
+        + Text::Format("%.2f", maxFrame / 1000.0) + " ms worst (idle was " + Text::Format("%.2f", idleFrameMs) + " ms)";
+    print(results);
+}
+
+void RenderMenu()
+{
+    if (UI::MenuItem("Gelbooru video spike", "", windowShown)) windowShown = !windowShown;
+}
+
+void Render()
+{
+    int64 now = Time::MicroStamp;
+    int64 frameTime = lastRenderStamp == 0 ? 0 : now - lastRenderStamp;
+    lastRenderStamp = now;
+    if (running) {
+        sumFrame += frameTime;
+        if (frameTime > maxFrame) maxFrame = frameTime;
+    } else if (frameTime > 0) {
+        idleFrameMs = idleFrameMs * 0.95 + (frameTime / 1000.0) * 0.05;
+    }
+
+    if (!windowShown) return;
+    UI::SetNextWindowSize(900, 700, UI::Cond::FirstUseEver);
+    if (UI::Begin("Gelbooru video spike", windowShown)) {
+        UI::TextWrapped(loadStatus);
+        if (lib !is null) {
+            UI::BeginDisabled(running);
+            if (UI::BeginCombo("Mode", modeNames[mode])) {
+                for (uint i = 0; i < modeNames.Length; i++) {
+                    if (UI::Selectable(modeNames[i], int(i) == mode)) mode = i;
+                }
+                UI::EndCombo();
+            }
+            int2 s = sizes[sizeIndex];
+            if (UI::BeginCombo("Size", s.x + "x" + s.y)) {
+                for (uint i = 0; i < sizes.Length; i++) {
+                    if (UI::Selectable(sizes[i].x + "x" + sizes[i].y, int(i) == sizeIndex)) sizeIndex = i;
+                }
+                UI::EndCombo();
+            }
+            if (UI::Button("Single frame")) MakeFrame(s.x, s.y);
+            UI::SameLine();
+            if (UI::Button("Run " + BENCH_FRAMES + "-frame benchmark")) {
+                running = true; benchCount = 0;
+                sumWrite = 0; sumLoad = 0; sumFrame = 0; maxFrame = 0;
+            }
+            UI::EndDisabled();
+
+            if (running) {
+                if (MakeFrame(s.x, s.y)) {
+                    benchCount++;
+                    if (benchCount >= BENCH_FRAMES) FinishBench();
+                } else {
+                    running = false;
+                }
+                UI::Text("Running... " + benchCount + "/" + BENCH_FRAMES);
+            }
+            if (lastError != "") UI::TextWrapped("\\$f00" + lastError);
+            if (results != "") UI::Text(results);
+            UI::Text("Idle frame time: " + Text::Format("%.2f", idleFrameMs) + " ms");
+
+            if (tex !is null) {
+                vec2 ts = tex.GetSize();
+                float scale = Math::Min(1.0f, (UI::GetContentRegionAvail().x) / ts.x);
+                UI::Image(tex, ts * scale);
+            }
+        }
+    }
+    UI::End();
+}
