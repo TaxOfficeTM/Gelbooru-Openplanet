@@ -78,6 +78,7 @@ class Post{
     bool tagTypesLoaded = false;
     bool isZoomed = false;
     float zoom = 1.0;
+    VideoPlayer@ player;
 
     Post(){}
     Post(Json::Value j){
@@ -107,6 +108,26 @@ class Post{
     // A still image Openplanet can show at full quality
     bool isStatic(){
         return ext == "png" || ext == "jpg" || ext == "jpeg";
+    }
+
+    // Videos and GIFs the in-game player can handle
+    bool isPlayable(){
+        return ext == "webm" || ext == "mp4" || ext == "gif";
+    }
+
+    // The post's player, created on first use; null when it can't play here (still image, no DLL)
+    VideoPlayer@ getPlayer(){
+        if (player is null && isPlayable() && fileUrl != "" && Video::Available()){
+            auto parts = fileUrl.Split(".");
+            @player = VideoPlayer(fileUrl, id + "." + parts[parts.Length-1].ToLower());
+        }
+        return player;
+    }
+
+    void closePlayer(){
+        if (player is null) return;
+        player.Close();
+        @player = null;
     }
 
     bool isDisplayable(){
